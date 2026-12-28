@@ -8,6 +8,9 @@
     logicalWidth: 1280,
     logicalHeight: 720,
     snowCount: 90,
+    gravity: 1350,
+    playerSpeed: 290,
+    jumpVelocity: -560,
   };
 
   const state = {
@@ -22,7 +25,42 @@
     clouds: [],
     platforms: [],
     crevasses: [],
+    keys: {
+      left: false,
+      right: false,
+      jump: false,
+    },
+    camera: {
+      x: 0,
+      y: 0,
+      width: 1280,
+      height: 720,
+      scale: 1,
+      offsetX: 0,
+      offsetY: 0,
+    },
+    player: null,
+    interactPulse: 0,
+    statusMessage: "",
+    statusTimer: 0,
   };
+
+  function createPlayer() {
+    return {
+      x: 110,
+      y: 470,
+      w: 32,
+      h: 54,
+      vx: 0,
+      vy: 0,
+      facing: 1, // 1 = right, -1 = left
+      onGround: false,
+      animState: "idle", // "idle" | "walking" | "jumping" | "falling"
+      animTime: 0,
+      blinkTimer: 2.5,
+      isBlinking: false,
+    };
+  }
 
   /**
    * Deterministic-ish seeded helper for natural mountain/glacier shapes.
@@ -74,7 +112,8 @@
 
   /**
    * Resize the canvas backing buffer to match its displayed size
-   * while accounting for devicePixelRatio for sharp rendering.
+   * and configure the fixed single-screen camera to preserve aspect ratio
+   * with full visibility of the entire puzzle screen.
    */
   function handleResize() {
     const rect = canvas.getBoundingClientRect();
@@ -83,14 +122,68 @@
     canvas.width = Math.max(1, Math.round(rect.width * dpr));
     canvas.height = Math.max(1, Math.round(rect.height * dpr));
 
+    const scaleX = canvas.width / config.logicalWidth;
+    const scaleY = canvas.height / config.logicalHeight;
+    const scale = Math.min(scaleX, scaleY);
+
+    state.camera.x = 0;
+    state.camera.y = 0;
+    state.camera.width = config.logicalWidth;
+    state.camera.height = config.logicalHeight;
+    state.camera.scale = scale;
+    state.camera.offsetX = (canvas.width - config.logicalWidth * scale) * 0.5;
+    state.camera.offsetY = (canvas.height - config.logicalHeight * scale) * 0.5;
+  }
+
+  function applyCameraTransform() {
+    const cam = state.camera;
     ctx.setTransform(
-      canvas.width / config.logicalWidth,
+      cam.scale,
       0,
       0,
-      canvas.height / config.logicalHeight,
-      0,
-      0
+      cam.scale,
+      cam.offsetX - cam.x * cam.scale,
+      cam.offsetY - cam.y * cam.scale
     );
+  }
+
+  function triggerInteract() {
+    state.interactPulse = 1;
+    state.statusMessage = "Interact pressed (E)";
+    state.statusTimer = 1.5;
+  }
+
+  function restartGame() {
+    state.player = createPlayer();
+    state.keys.left = false;
+    state.keys.right = false;
+    state.keys.jump = false;
+    state.interactPulse = 0;
+    state.statusMessage = "Game restarted (R)";
+    state.statusTimer = 1.5;
+  }
+
+  function handleKeyDown(e) {
+    if (e.code === "ArrowLeft" || e.code === "KeyA") state.keys.left = true;
+    if (e.code === "ArrowRight" || e.code === "KeyD") state.keys.right = true;
+    if (e.code === "KeyW" || e.code === "Space") {
+      e.preventDefault();
+      state.keys.jump = true;
+    }
+    if (e.code === "KeyE" && !e.repeat) {
+      triggerInteract();
+    }
+    if (e.code === "KeyR" && !e.repeat) {
+      restartGame();
+    }
+  }
+
+  function handleKeyUp(e) {
+    if (e.code === "ArrowLeft" || e.code === "KeyA") state.keys.left = false;
+    if (e.code === "ArrowRight" || e.code === "KeyD") state.keys.right = false;
+    if (e.code === "KeyW" || e.code === "Space") {
+      state.keys.jump = false;
+    }
   }
 
   /**
@@ -107,15 +200,101 @@
     state.crevasses = createCrevasses();
     state.snowflakes = createSnowflakes();
     state.clouds = createClouds();
+    state.player = createPlayer();
 
     handleResize();
     window.addEventListener("resize", handleResize);
+    window.addEventListener("keydown", handleKeyDown);
+    window.addEventListener("keyup", handleKeyUp);
 
     if (state.animationFrameId !== null) {
       cancelAnimationFrame(state.animationFrameId);
     }
 
     state.animationFrameId = requestAnimationFrame(gameLoop);
+  }
+
+  function updatePlayer(dt) {
+    const p = state.player;
+    if (!p) return;
+
+    // Horizontal input
+    let moveDir = 0;
+    if (state.keys.left) moveDir -= 1;
+    if (state.keys.right) moveDir += 1;
+
+    const targetVx = moveDir * config.playerSpeed;
+    const accel = p.onGround ? 18 : 10;
+    p.vx += (targetVx - p.vx) * Math.min(1, accel * dt);
+    if (Math.abs(p.vx) < 4 && moveDir === 0) p.vx = 0;
+
+    if (moveDir !== 0) {
+      p.facing = moveDir;
+    }
+
+    // Jump
+    if (state.keys.jump && p.onGround) {
+      p.vy = config.jumpVelocity;
+      p.onGround = false;
+    }
+
+    // Gravity
+    p.vy += config.gravity * dt;
+
+    // Horizontal movement & world bounds
+    p.x += p.vx * dt;
+    if (p.x < 8) {
+      p.x = 8;
+      p.vx = 0;
+    } else if (p.x + p.w > config.logicalWidth - 8) {
+      p.x = config.logicalWidth - 8 - p.w;
+      p.vx = 0;
+    }
+
+    // Vertical movement & platform top collision
+    const prevBottom = p.y + p.h;
+    p.y += p.vy * dt;
+    p.onGround = false;
+
+    if (p.vy >= 0) {
+      for (const plat of state.platforms) {
+        const horizOverlap = p.x + p.w - 4 > plat.x && p.x + 4 < plat.x + plat.w;
+        const crossedTop = prevBottom <= plat.y + 10 && p.y + p.h >= plat.y;
+        if (horizOverlap && crossedTop) {
+          p.y = plat.y - p.h;
+          p.vy = 0;
+          p.onGround = true;
+          break;
+        }
+      }
+    }
+
+    // Respawn on starting ledge if fallen into a crevasse
+    if (p.y > config.logicalHeight + 80) {
+      p.x = 110;
+      p.y = 470;
+      p.vx = 0;
+      p.vy = 0;
+      p.onGround = false;
+    }
+
+    // Determine animation state
+    if (!p.onGround) {
+      p.animState = p.vy < 0 ? "jumping" : "falling";
+    } else if (Math.abs(p.vx) > 20) {
+      p.animState = "walking";
+    } else {
+      p.animState = "idle";
+    }
+
+    p.animTime += dt;
+
+    // Blink logic
+    p.blinkTimer -= dt;
+    if (p.blinkTimer <= 0) {
+      p.isBlinking = !p.isBlinking;
+      p.blinkTimer = p.isBlinking ? 0.12 : 2.2 + Math.random() * 2.2;
+    }
   }
 
   /**
@@ -155,6 +334,17 @@
       if (flake.x < -10) flake.x = config.logicalWidth + 10;
       if (flake.x > config.logicalWidth + 10) flake.x = -10;
     }
+
+    // Update interaction pulse & status message timers
+    if (state.interactPulse > 0) {
+      state.interactPulse = Math.max(0, state.interactPulse - dt * 2.2);
+    }
+    if (state.statusTimer > 0) {
+      state.statusTimer = Math.max(0, state.statusTimer - dt);
+      if (state.statusTimer === 0) state.statusMessage = "";
+    }
+
+    updatePlayer(dt);
   }
 
   function drawSky() {
@@ -452,11 +642,222 @@
     ctx.restore();
   }
 
-  function drawHud() {
+  function drawPlayer() {
+    const p = state.player;
+    if (!p) return;
+
+    const t = p.animTime;
+    const centerX = p.x + p.w * 0.5;
+    const footY = p.y + p.h;
+
+    // Pose parameters driven by animation state
+    let bobY = 0;
+    let bodyLean = 0;
+    let leftLegAngle = 0;
+    let rightLegAngle = 0;
+    let leftArmAngle = 0;
+    let rightArmAngle = 0;
+    let scarfWaveY = 0;
+    let scarfLift = 0;
+
+    if (p.animState === "idle") {
+      bobY = Math.sin(t * 3.2) * 1.6;
+      scarfWaveY = Math.sin(t * 4.5) * 3;
+      leftArmAngle = 0.08 + Math.sin(t * 3.2) * 0.04;
+      rightArmAngle = -0.08 - Math.sin(t * 3.2) * 0.04;
+    } else if (p.animState === "walking") {
+      const cycle = t * 11;
+      bobY = -Math.abs(Math.sin(cycle)) * 3.5;
+      bodyLean = 0.1;
+      leftLegAngle = Math.sin(cycle) * 0.65;
+      rightLegAngle = -Math.sin(cycle) * 0.65;
+      leftArmAngle = -Math.sin(cycle) * 0.55;
+      rightArmAngle = Math.sin(cycle) * 0.55;
+      scarfWaveY = Math.sin(t * 14) * 4;
+      scarfLift = -2;
+    } else if (p.animState === "jumping") {
+      bobY = -2;
+      bodyLean = 0.12;
+      leftLegAngle = -0.5;
+      rightLegAngle = 0.55;
+      leftArmAngle = -1.25;
+      rightArmAngle = -0.9;
+      scarfWaveY = Math.sin(t * 16) * 3;
+      scarfLift = 8;
+    } else {
+      // falling
+      bodyLean = -0.08;
+      leftLegAngle = 0.38;
+      rightLegAngle = -0.25;
+      leftArmAngle = -1.6;
+      rightArmAngle = 1.1;
+      scarfWaveY = Math.sin(t * 18) * 5;
+      scarfLift = -10;
+    }
+
     ctx.save();
-    ctx.fillStyle = "rgba(10, 26, 46, 0.45)";
+    ctx.translate(centerX, footY);
+
+    // Grounded contact shadow when near or on a platform
+    if (p.onGround) {
+      ctx.fillStyle = "rgba(18, 50, 79, 0.28)";
+      ctx.beginPath();
+      ctx.ellipse(0, 1, 15, 4.5, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Visual pulse ring when pressing E to interact
+    if (state.interactPulse > 0) {
+      const progress = 1 - state.interactPulse;
+      ctx.save();
+      ctx.strokeStyle = `rgba(120, 220, 255, ${state.interactPulse * 0.9})`;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(0, -28, 22 + progress * 38, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Flip horizontally based on facing direction
+    ctx.scale(p.facing, 1);
+    ctx.translate(0, bobY);
+
+    // Back leg
+    ctx.save();
+    ctx.translate(-4, -18);
+    ctx.rotate(rightLegAngle);
+    ctx.fillStyle = "#1e3a5f";
     ctx.beginPath();
-    ctx.roundRect(16, 16, 280, 56, 8);
+    ctx.roundRect(-4.5, 0, 9, 14, 4);
+    ctx.fill();
+    ctx.fillStyle = "#3d2b1f";
+    ctx.beginPath();
+    ctx.roundRect(-5, 11, 12, 6, 3);
+    ctx.fill();
+    ctx.restore();
+
+    // Front leg
+    ctx.save();
+    ctx.translate(4, -18);
+    ctx.rotate(leftLegAngle);
+    ctx.fillStyle = "#2b4d78";
+    ctx.beginPath();
+    ctx.roundRect(-4.5, 0, 9, 14, 4);
+    ctx.fill();
+    ctx.fillStyle = "#4d3627";
+    ctx.beginPath();
+    ctx.roundRect(-5, 11, 12, 6, 3);
+    ctx.fill();
+    ctx.restore();
+
+    // Torso group
+    ctx.save();
+    ctx.translate(0, -18);
+    ctx.rotate(bodyLean);
+
+    // Flowing scarf (behind torso/neck)
+    ctx.fillStyle = "#e2583e";
+    ctx.beginPath();
+    ctx.moveTo(-4, -18);
+    ctx.quadraticCurveTo(-18, -17 + scarfLift * 0.4 + scarfWaveY * 0.5, -28, -13 + scarfLift + scarfWaveY);
+    ctx.lineTo(-26, -7 + scarfLift + scarfWaveY);
+    ctx.quadraticCurveTo(-15, -11 + scarfLift * 0.4, -3, -12);
+    ctx.closePath();
+    ctx.fill();
+
+    // Back arm
+    ctx.save();
+    ctx.translate(-5, -14);
+    ctx.rotate(rightArmAngle);
+    ctx.fillStyle = "#277199";
+    ctx.beginPath();
+    ctx.roundRect(-4, 0, 8, 15, 4);
+    ctx.fill();
+    ctx.fillStyle = "#f2e5d7";
+    ctx.beginPath();
+    ctx.arc(0, 15, 3.8, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    // Alpine parka torso
+    ctx.fillStyle = "#318ec0";
+    ctx.beginPath();
+    ctx.roundRect(-11, -20, 22, 23, 7);
+    ctx.fill();
+
+    // Cream fur trim at parka hem
+    ctx.fillStyle = "#f3f8fc";
+    ctx.beginPath();
+    ctx.roundRect(-11.5, -2, 23, 5, 2.5);
+    ctx.fill();
+
+    // Scarf collar
+    ctx.fillStyle = "#e2583e";
+    ctx.beginPath();
+    ctx.roundRect(-9.5, -21, 19, 6, 3);
+    ctx.fill();
+
+    // Head
+    ctx.fillStyle = "#f7d5bd";
+    ctx.beginPath();
+    ctx.arc(0, -30, 10.5, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Beanie / winter hat
+    ctx.fillStyle = "#e2583e";
+    ctx.beginPath();
+    ctx.arc(0, -32.5, 11, Math.PI, 0);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = "#f3f8fc";
+    ctx.beginPath();
+    ctx.roundRect(-11.5, -35, 23, 5, 2.5);
+    ctx.fill();
+    // Pom-pom
+    ctx.beginPath();
+    ctx.arc(-1, -44, 4, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Eye (blinks periodically)
+    ctx.fillStyle = "#182436";
+    if (p.isBlinking) {
+      ctx.fillRect(2.5, -30.5, 4, 1.4);
+    } else {
+      ctx.beginPath();
+      ctx.arc(4.5, -30, 1.8, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Rosy cheek
+    ctx.fillStyle = "rgba(235, 120, 110, 0.45)";
+    ctx.beginPath();
+    ctx.ellipse(6.5, -26.5, 2.3, 1.4, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Front arm
+    ctx.save();
+    ctx.translate(4, -14);
+    ctx.rotate(leftArmAngle);
+    ctx.fillStyle = "#3ca1d6";
+    ctx.beginPath();
+    ctx.roundRect(-4, 0, 8, 15, 4);
+    ctx.fill();
+    ctx.fillStyle = "#f2e5d7";
+    ctx.beginPath();
+    ctx.arc(0, 15, 3.8, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    ctx.restore(); // torso
+    ctx.restore(); // player
+  }
+
+  function drawHud() {
+    const animLabel = state.player ? state.player.animState : "idle";
+    ctx.save();
+    ctx.fillStyle = "rgba(10, 26, 46, 0.5)";
+    ctx.beginPath();
+    ctx.roundRect(16, 16, 360, state.statusMessage ? 90 : 72, 8);
     ctx.fill();
 
     ctx.fillStyle = "#f2f8ff";
@@ -467,7 +868,17 @@
 
     ctx.fillStyle = "#c7e2f7";
     ctx.font = "500 12px ui-monospace, SFMono-Regular, Menlo, monospace";
-    ctx.fillText(`Phase 2  |  FPS: ${state.fps}`, 28, 48);
+    ctx.fillText(`Phase 5  |  Camera: Fixed  |  State: ${animLabel}  |  FPS: ${state.fps}`, 28, 48);
+
+    ctx.fillStyle = "#9ec6e6";
+    ctx.font = "400 11px system-ui, -apple-system, sans-serif";
+    ctx.fillText("A/← Left  •  D/→ Right  •  W/Space Jump  •  E Interact  •  R Restart", 28, 67);
+
+    if (state.statusMessage) {
+      ctx.fillStyle = "#8ce4ff";
+      ctx.font = "600 11px ui-monospace, SFMono-Regular, Menlo, monospace";
+      ctx.fillText(state.statusMessage, 28, 84);
+    }
     ctx.restore();
   }
 
@@ -475,6 +886,19 @@
    * Render the current frame onto the canvas.
    */
   function render() {
+    // Clear full canvas backing buffer for clean letterbox borders if needed
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.fillStyle = "#081421";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    // Apply fixed single-screen camera transform
+    applyCameraTransform();
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, 0, config.logicalWidth, config.logicalHeight);
+    ctx.clip();
+
     drawSky();
     drawMountains();
     drawGlacierWall();
@@ -484,8 +908,11 @@
       drawPlatform(platform);
     }
 
+    drawPlayer();
     drawSnowfall();
     drawHud();
+
+    ctx.restore();
   }
 
   /**
