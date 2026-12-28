@@ -49,6 +49,8 @@
       offsetY: 0,
     },
     player: null,
+    gameStatus: "playing", // "playing" | "failed"
+    failReason: "",
     interactPulse: 0,
     statusMessage: "",
     statusTimer: 0,
@@ -158,7 +160,19 @@
     );
   }
 
+  function triggerFailure(reason) {
+    if (state.gameStatus === "failed") return;
+    state.gameStatus = "failed";
+    state.failReason = reason;
+    state.keys.left = false;
+    state.keys.right = false;
+    state.keys.jump = false;
+    state.statusMessage = "";
+    state.statusTimer = 0;
+  }
+
   function triggerInteract() {
+    if (state.gameStatus !== "playing") return;
     state.interactPulse = 1;
     state.statusMessage = "Interact pressed (E)";
     state.statusTimer = 1.5;
@@ -166,6 +180,8 @@
 
   function restartGame() {
     state.player = createPlayer();
+    state.gameStatus = "playing";
+    state.failReason = "";
     state.keys.left = false;
     state.keys.right = false;
     state.keys.jump = false;
@@ -214,6 +230,8 @@
     state.fps = 0;
     state.frameCount = 0;
     state.fpsTimer = 0;
+    state.gameStatus = "playing";
+    state.failReason = "";
     state.platforms = createPlatforms();
     state.crevasses = createCrevasses();
     state.snowflakes = createSnowflakes();
@@ -266,9 +284,28 @@
     }
   }
 
+  function checkCrevasseHazard(p) {
+    const footY = p.y + p.h;
+    const centerX = p.x + p.w * 0.5;
+
+    for (const c of state.crevasses) {
+      if (centerX > c.x + 6 && centerX < c.x + c.w - 6 && footY > c.y + 52) {
+        triggerFailure("Fell into a deep crevasse!");
+        return true;
+      }
+    }
+
+    if (p.y > config.logicalHeight + 40) {
+      triggerFailure("Fell into the abyss!");
+      return true;
+    }
+
+    return false;
+  }
+
   function updatePlayer(dt) {
     const p = state.player;
-    if (!p) return;
+    if (!p || state.gameStatus !== "playing") return;
 
     // Horizontal input
     let moveDir = 0;
@@ -328,15 +365,9 @@
     p.y += p.vy * dt;
     resolveVerticalCollisions(p);
 
-    // Respawn on starting ledge if fallen into a crevasse
-    if (p.y > config.logicalHeight + 80) {
-      p.x = 110;
-      p.y = 470;
-      p.vx = 0;
-      p.vy = 0;
-      p.onGround = false;
-      p.coyoteTimer = 0;
-      p.jumpBufferTimer = 0;
+    // Check dangerous crevasse hazard
+    if (checkCrevasseHazard(p)) {
+      return;
     }
 
     // Determine animation state
@@ -913,12 +944,49 @@
     ctx.restore(); // player
   }
 
+  function drawFailureOverlay() {
+    if (state.gameStatus !== "failed") return;
+
+    const { logicalWidth, logicalHeight } = config;
+    const cx = logicalWidth * 0.5;
+    const cy = logicalHeight * 0.46;
+
+    ctx.save();
+    ctx.fillStyle = "rgba(4, 12, 24, 0.62)";
+    ctx.fillRect(0, 0, logicalWidth, logicalHeight);
+
+    ctx.fillStyle = "rgba(10, 26, 46, 0.92)";
+    ctx.strokeStyle = "rgba(255, 118, 118, 0.65)";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.roundRect(cx - 210, cy - 82, 420, 164, 14);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+
+    ctx.fillStyle = "#ff8a8a";
+    ctx.font = "700 30px system-ui, -apple-system, sans-serif";
+    ctx.fillText("You Fell!", cx, cy - 32);
+
+    ctx.fillStyle = "#d9ecfa";
+    ctx.font = "400 16px system-ui, -apple-system, sans-serif";
+    ctx.fillText(state.failReason || "The crevasse claimed another explorer.", cx, cy + 8);
+
+    ctx.fillStyle = "#8ce4ff";
+    ctx.font = "600 14px ui-monospace, SFMono-Regular, Menlo, monospace";
+    ctx.fillText("Press R to Restart", cx, cy + 48);
+
+    ctx.restore();
+  }
+
   function drawHud() {
     const animLabel = state.player ? state.player.animState : "idle";
     ctx.save();
     ctx.fillStyle = "rgba(10, 26, 46, 0.5)";
     ctx.beginPath();
-    ctx.roundRect(16, 16, 360, state.statusMessage ? 90 : 72, 8);
+    ctx.roundRect(16, 16, 375, state.statusMessage ? 90 : 72, 8);
     ctx.fill();
 
     ctx.fillStyle = "#f2f8ff";
@@ -929,7 +997,7 @@
 
     ctx.fillStyle = "#c7e2f7";
     ctx.font = "500 12px ui-monospace, SFMono-Regular, Menlo, monospace";
-    ctx.fillText(`Phase 6  |  Physics: Active  |  State: ${animLabel}  |  FPS: ${state.fps}`, 28, 48);
+    ctx.fillText(`Phase 7  |  Status: ${state.gameStatus}  |  State: ${animLabel}  |  FPS: ${state.fps}`, 28, 48);
 
     ctx.fillStyle = "#9ec6e6";
     ctx.font = "400 11px system-ui, -apple-system, sans-serif";
@@ -972,6 +1040,7 @@
     drawPlayer();
     drawSnowfall();
     drawHud();
+    drawFailureOverlay();
 
     ctx.restore();
   }
