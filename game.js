@@ -62,7 +62,29 @@
     bridgeGlow: 0,
     bridges: [],
     resources: null,
+    switches: [],
   };
+
+  function createSwitches() {
+    return [
+      {
+        id: "resonance",
+        label: "Resonance Switch",
+        x: 525,
+        y: 495,
+        activated: false,
+        color: "#6ce5ff",
+      },
+      {
+        id: "beacon",
+        label: "Summit Beacon",
+        x: 1135,
+        y: 470,
+        activated: false,
+        color: "#ffd166",
+      },
+    ];
+  }
 
   function createResources() {
     return {
@@ -356,6 +378,34 @@
     }
     state.interactPulse = 1;
 
+    // Check nearby interactive switches first
+    const p = state.player;
+    if (p && state.switches) {
+      const px = p.x + p.w * 0.5;
+      const py = p.y + p.h * 0.5;
+      for (const sw of state.switches) {
+        if (!sw.activated && Math.hypot(px - sw.x, py - (sw.y - 20)) < 68) {
+          sw.activated = true;
+          playHarmonicTone(sw.id === "beacon" ? 523.25 : 440, true);
+          if (sw.id === "resonance" && state.resources) {
+            state.resources.energy = Math.min(
+              state.resources.maxEnergy,
+              state.resources.energy + 35
+            );
+            state.resources.bridgeMoves = Math.min(
+              state.resources.maxBridgeMoves,
+              state.resources.bridgeMoves + 2
+            );
+            state.statusMessage = "Resonance Switch ON! +35 Energy, +2 Moves";
+          } else {
+            state.statusMessage = "Summit Beacon activated!";
+          }
+          state.statusTimer = 2.6;
+          return;
+        }
+      }
+    }
+
     // Pluck the nearest unlocked string (or all strings) and evaluate ratio
     const m = state.monochord;
     if (m && !m.solved) {
@@ -399,11 +449,13 @@
     state.bridgeGlow = 0;
     state.bridges = createBridges();
     state.resources = createResources();
+    state.switches = createSwitches();
     state.polarityBlocks = createPolarityBlocks();
     state.bridgeActivated = false;
     state.bridgeGlow = 0;
     state.bridges = createBridges();
     state.resources = createResources();
+    state.switches = createSwitches();
     state.draggingStringIndex = -1;
     state.gameStatus = "playing";
     state.failReason = "";
@@ -559,6 +611,7 @@
     state.bridgeGlow = 0;
     state.bridges = createBridges();
     state.resources = createResources();
+    state.switches = createSwitches();
 
     handleResize();
     window.addEventListener("resize", handleResize);
@@ -1728,6 +1781,60 @@
     ctx.restore();
   }
 
+  function drawSwitches() {
+    if (!state.switches) return;
+    const p = state.player;
+    const px = p ? p.x + p.w * 0.5 : -999;
+    const py = p ? p.y + p.h * 0.5 : -999;
+
+    for (const sw of state.switches) {
+      const near = !sw.activated && Math.hypot(px - sw.x, py - (sw.y - 20)) < 68;
+
+      ctx.save();
+      // Pedestal base
+      ctx.fillStyle = "#1b3a57";
+      ctx.strokeStyle = sw.activated ? sw.color : "rgba(180, 225, 255, 0.45)";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.roundRect(sw.x - 16, sw.y - 12, 32, 12, 4);
+      ctx.fill();
+      ctx.stroke();
+
+      // Crystal orb / lever top
+      const glow = sw.activated ? 0.95 : 0.35 + Math.sin(state.elapsedTime * 3) * 0.15;
+      ctx.fillStyle = sw.activated ? sw.color : `rgba(190, 230, 255, ${glow})`;
+      ctx.beginPath();
+      ctx.arc(sw.x, sw.y - 24, sw.activated ? 10 : 8, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Vertical beam when activated
+      if (sw.activated) {
+        const beam = ctx.createLinearGradient(sw.x, sw.y - 24, sw.x, sw.y - 170);
+        beam.addColorStop(0, sw.color);
+        beam.addColorStop(1, "rgba(255, 255, 255, 0)");
+        ctx.globalAlpha = 0.28;
+        ctx.fillStyle = beam;
+        ctx.fillRect(sw.x - 8, sw.y - 170, 16, 146);
+        ctx.globalAlpha = 1;
+      }
+
+      // Proximity prompt
+      if (near) {
+        ctx.fillStyle = "rgba(10, 26, 46, 0.8)";
+        ctx.beginPath();
+        ctx.roundRect(sw.x - 32, sw.y - 58, 64, 20, 5);
+        ctx.fill();
+        ctx.fillStyle = "#ffffff";
+        ctx.font = "600 10px ui-monospace, SFMono-Regular, Menlo, monospace";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText("Press E", sw.x, sw.y - 48);
+      }
+
+      ctx.restore();
+    }
+  }
+
   function drawHud() {
     const animLabel = state.player ? state.player.animState : "idle";
     ctx.save();
@@ -1744,7 +1851,7 @@
 
     ctx.fillStyle = "#c7e2f7";
     ctx.font = "500 12px ui-monospace, SFMono-Regular, Menlo, monospace";
-    ctx.fillText(`Phase 13  |  Status: ${state.gameStatus}  |  State: ${animLabel}  |  FPS: ${state.fps}`, 28, 48);
+    ctx.fillText(`Phase 14  |  Status: ${state.gameStatus}  |  State: ${animLabel}  |  FPS: ${state.fps}`, 28, 48);
 
     ctx.fillStyle = "#9ec6e6";
     ctx.font = "400 11px system-ui, -apple-system, sans-serif";
@@ -1786,6 +1893,7 @@
 
     drawPolaritySystem();
     drawBridges();
+    drawSwitches();
     drawPlayer();
     drawSnowfall();
     drawMonochord();
