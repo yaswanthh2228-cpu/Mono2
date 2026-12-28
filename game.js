@@ -8,9 +8,18 @@
     logicalWidth: 1280,
     logicalHeight: 720,
     snowCount: 90,
-    gravity: 1350,
-    playerSpeed: 290,
-    jumpVelocity: -560,
+    // Physics constants
+    gravity: 1380,
+    maxFallSpeed: 820,
+    playerSpeed: 300,
+    groundAccel: 2100,
+    airAccel: 1350,
+    groundFriction: 1150,
+    airDrag: 220,
+    jumpVelocity: -575,
+    jumpCutMultiplier: 0.52,
+    coyoteTime: 0.12,
+    jumpBufferTime: 0.12,
   };
 
   const state = {
@@ -55,6 +64,8 @@
       vy: 0,
       facing: 1, // 1 = right, -1 = left
       onGround: false,
+      coyoteTimer: 0,
+      jumpBufferTimer: 0,
       animState: "idle", // "idle" | "walking" | "jumping" | "falling"
       animTime: 0,
       blinkTimer: 2.5,
@@ -168,6 +179,9 @@
     if (e.code === "ArrowRight" || e.code === "KeyD") state.keys.right = true;
     if (e.code === "KeyW" || e.code === "Space") {
       e.preventDefault();
+      if (!e.repeat && state.player) {
+        state.player.jumpBufferTimer = config.jumpBufferTime;
+      }
       state.keys.jump = true;
     }
     if (e.code === "KeyE" && !e.repeat) {
@@ -183,6 +197,10 @@
     if (e.code === "ArrowRight" || e.code === "KeyD") state.keys.right = false;
     if (e.code === "KeyW" || e.code === "Space") {
       state.keys.jump = false;
+      // Variable jump height: cut upward velocity if jump is released early
+      if (state.player && state.player.vy < -180) {
+        state.player.vy *= config.jumpCutMultiplier;
+      }
     }
   }
 
@@ -214,6 +232,40 @@
     state.animationFrameId = requestAnimationFrame(gameLoop);
   }
 
+  function resolveHorizontalCollisions(p) {
+    for (const plat of state.platforms) {
+      const overlapX = p.x < plat.x + plat.w && p.x + p.w > plat.x;
+      const overlapY = p.y + 4 < plat.y + plat.h && p.y + p.h - 4 > plat.y;
+      if (overlapX && overlapY) {
+        if (p.vx > 0) {
+          p.x = plat.x - p.w;
+          p.vx = 0;
+        } else if (p.vx < 0) {
+          p.x = plat.x + plat.w;
+          p.vx = 0;
+        }
+      }
+    }
+  }
+
+  function resolveVerticalCollisions(p) {
+    p.onGround = false;
+    for (const plat of state.platforms) {
+      const overlapX = p.x + 4 < plat.x + plat.w && p.x + p.w - 4 > plat.x;
+      const overlapY = p.y < plat.y + plat.h && p.y + p.h > plat.y;
+      if (overlapX && overlapY) {
+        if (p.vy >= 0) {
+          p.y = plat.y - p.h;
+          p.vy = 0;
+          p.onGround = true;
+        } else if (p.vy < 0) {
+          p.y = plat.y + plat.h;
+          p.vy = 0;
+        }
+      }
+    }
+  }
+
   function updatePlayer(dt) {
     const p = state.player;
     if (!p) return;
@@ -223,25 +275,46 @@
     if (state.keys.left) moveDir -= 1;
     if (state.keys.right) moveDir += 1;
 
-    const targetVx = moveDir * config.playerSpeed;
-    const accel = p.onGround ? 18 : 10;
-    p.vx += (targetVx - p.vx) * Math.min(1, accel * dt);
-    if (Math.abs(p.vx) < 4 && moveDir === 0) p.vx = 0;
-
+    // Acceleration & friction / air drag
     if (moveDir !== 0) {
+      const accel = p.onGround ? config.groundAccel : config.airAccel;
+      p.vx += moveDir * accel * dt;
+      if (Math.abs(p.vx) > config.playerSpeed) {
+        p.vx = Math.sign(p.vx) * config.playerSpeed;
+      }
       p.facing = moveDir;
+    } else {
+      const decel = p.onGround ? config.groundFriction : config.airDrag;
+      if (Math.abs(p.vx) <= decel * dt) {
+        p.vx = 0;
+      } else {
+        p.vx -= Math.sign(p.vx) * decel * dt;
+      }
     }
 
-    // Jump
-    if (state.keys.jump && p.onGround) {
+    // Coyote time & jump buffer timers
+    if (p.onGround) {
+      p.coyoteTimer = config.coyoteTime;
+    } else {
+      p.coyoteTimer = Math.max(0, p.coyoteTimer - dt);
+    }
+
+    if (p.jumpBufferTimer > 0) {
+      p.jumpBufferTimer = Math.max(0, p.jumpBufferTimer - dt);
+    }
+
+    // Execute jump if buffered and within coyote time
+    if (p.jumpBufferTimer > 0 && p.coyoteTimer > 0) {
       p.vy = config.jumpVelocity;
       p.onGround = false;
+      p.coyoteTimer = 0;
+      p.jumpBufferTimer = 0;
     }
 
-    // Gravity
-    p.vy += config.gravity * dt;
+    // Gravity with terminal velocity clamp
+    p.vy = Math.min(config.maxFallSpeed, p.vy + config.gravity * dt);
 
-    // Horizontal movement & world bounds
+    // Axis-separated movement & AABB collision resolution
     p.x += p.vx * dt;
     if (p.x < 8) {
       p.x = 8;
@@ -250,24 +323,10 @@
       p.x = config.logicalWidth - 8 - p.w;
       p.vx = 0;
     }
+    resolveHorizontalCollisions(p);
 
-    // Vertical movement & platform top collision
-    const prevBottom = p.y + p.h;
     p.y += p.vy * dt;
-    p.onGround = false;
-
-    if (p.vy >= 0) {
-      for (const plat of state.platforms) {
-        const horizOverlap = p.x + p.w - 4 > plat.x && p.x + 4 < plat.x + plat.w;
-        const crossedTop = prevBottom <= plat.y + 10 && p.y + p.h >= plat.y;
-        if (horizOverlap && crossedTop) {
-          p.y = plat.y - p.h;
-          p.vy = 0;
-          p.onGround = true;
-          break;
-        }
-      }
-    }
+    resolveVerticalCollisions(p);
 
     // Respawn on starting ledge if fallen into a crevasse
     if (p.y > config.logicalHeight + 80) {
@@ -276,6 +335,8 @@
       p.vx = 0;
       p.vy = 0;
       p.onGround = false;
+      p.coyoteTimer = 0;
+      p.jumpBufferTimer = 0;
     }
 
     // Determine animation state
@@ -868,7 +929,7 @@
 
     ctx.fillStyle = "#c7e2f7";
     ctx.font = "500 12px ui-monospace, SFMono-Regular, Menlo, monospace";
-    ctx.fillText(`Phase 5  |  Camera: Fixed  |  State: ${animLabel}  |  FPS: ${state.fps}`, 28, 48);
+    ctx.fillText(`Phase 6  |  Physics: Active  |  State: ${animLabel}  |  FPS: ${state.fps}`, 28, 48);
 
     ctx.fillStyle = "#9ec6e6";
     ctx.font = "400 11px system-ui, -apple-system, sans-serif";
