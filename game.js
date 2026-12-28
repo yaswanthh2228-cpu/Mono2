@@ -61,7 +61,19 @@
     bridgeActivated: false,
     bridgeGlow: 0,
     bridges: [],
+    resources: null,
   };
+
+  function createResources() {
+    return {
+      energy: 100,
+      maxEnergy: 100,
+      bridgeMoves: 6,
+      maxBridgeMoves: 6,
+      interactions: 10,
+      maxInteractions: 10,
+    };
+  }
 
   function createBridges() {
     return [
@@ -74,6 +86,9 @@
         h: 16,
         progress: 0,
         active: false,
+        stability: 0,
+        locked: false,
+        shake: 0,
         colorA: "#ff9d6e",
         colorB: "#6ce5ff",
         hint: "+ / −",
@@ -87,6 +102,9 @@
         h: 16,
         progress: 0,
         active: false,
+        stability: 0,
+        locked: false,
+        shake: 0,
         colorA: "#7fe3ff",
         colorB: "#a7f0d2",
         hint: "1:2 + 1:3",
@@ -100,6 +118,9 @@
         h: 16,
         progress: 0,
         active: false,
+        stability: 0,
+        locked: false,
+        shake: 0,
         colorA: "#ffd98a",
         colorB: "#7fe3ff",
         hint: "ALL",
@@ -325,6 +346,14 @@
 
   function triggerInteract() {
     if (state.gameStatus !== "playing") return;
+    if (state.resources && state.resources.interactions <= 0) {
+      state.statusMessage = "No interactions left! Press R to Restart";
+      state.statusTimer = 2.0;
+      return;
+    }
+    if (state.resources) {
+      state.resources.interactions -= 1;
+    }
     state.interactPulse = 1;
 
     // Pluck the nearest unlocked string (or all strings) and evaluate ratio
@@ -369,10 +398,12 @@
     state.bridgeActivated = false;
     state.bridgeGlow = 0;
     state.bridges = createBridges();
+    state.resources = createResources();
     state.polarityBlocks = createPolarityBlocks();
     state.bridgeActivated = false;
     state.bridgeGlow = 0;
     state.bridges = createBridges();
+    state.resources = createResources();
     state.draggingStringIndex = -1;
     state.gameStatus = "playing";
     state.failReason = "";
@@ -475,6 +506,15 @@
     const s = state.monochord.strings[i];
     state.draggingStringIndex = -1;
 
+    if (state.resources && state.resources.bridgeMoves <= 0) {
+      state.statusMessage = "No bridge adjustments left! Press R to Restart";
+      state.statusTimer = 2.2;
+      return;
+    }
+    if (state.resources) {
+      state.resources.bridgeMoves -= 1;
+    }
+
     const diff = Math.abs(s.bridgePos - s.targetPos);
     const freq = state.monochord.baseFreq / Math.max(0.12, s.bridgePos);
     if (diff <= 0.032) {
@@ -518,6 +558,7 @@
     state.bridgeActivated = false;
     state.bridgeGlow = 0;
     state.bridges = createBridges();
+    state.resources = createResources();
 
     handleResize();
     window.addEventListener("resize", handleResize);
@@ -615,9 +656,11 @@
           if (p.x + p.w * 0.5 < b.x + b.w * 0.5 && p.vx >= 0) {
             b.x = p.x + p.w;
             b.vx = Math.max(b.vx, p.vx * 0.72);
+            if (state.resources) state.resources.energy = Math.max(0, state.resources.energy - 10 * dt);
           } else if (p.x + p.w * 0.5 >= b.x + b.w * 0.5 && p.vx <= 0) {
             b.x = p.x - b.w;
             b.vx = Math.min(b.vx, p.vx * 0.72);
+            if (state.resources) state.resources.energy = Math.max(0, state.resources.energy - 10 * dt);
           }
         }
       }
@@ -666,22 +709,67 @@
     state.bridgeGlow += (targetGlow - state.bridgeGlow) * Math.min(1, 5 * dt);
   }
 
+  function stringAlignmentScore(s) {
+    if (!s) return 0;
+    if (s.locked) return 1;
+    const err = Math.abs(s.bridgePos - s.targetPos);
+    return Math.max(0, Math.min(1, 1 - err / 0.35));
+  }
+
   function updateBridges(dt) {
     if (!state.bridges || state.bridges.length < 3) return;
     const m = state.monochord;
-    const s0Locked = m && m.strings[0] ? m.strings[0].locked : false;
-    const s1Locked = m && m.strings[1] ? m.strings[1].locked : false;
-    const allSolved = m ? m.solved : false;
+    const s0 = m ? m.strings[0] : null;
+    const s1 = m ? m.strings[1] : null;
+    const s2 = m ? m.strings[2] : null;
 
-    state.bridges[0].active = state.bridgeActivated;
-    state.bridges[1].active = s0Locked && s1Locked;
-    state.bridges[2].active = allSolved && state.bridgeActivated;
+    const s0Score = stringAlignmentScore(s0);
+    const s1Score = stringAlignmentScore(s1);
+    const s2Score = stringAlignmentScore(s2);
+
+    // Bridge 0: Polarity bridge stability
+    let polarityScore = 0;
+    if (state.bridgeActivated) {
+      polarityScore = 1;
+    } else if (state.polarityBlocks && state.polarityBlocks.length >= 2) {
+      const a = state.polarityBlocks[0];
+      const b = state.polarityBlocks[1];
+      const dist = Math.hypot(
+        (b.x + b.w * 0.5) - (a.x + a.w * 0.5),
+        (b.y + b.h * 0.5) - (a.y + a.h * 0.5)
+      );
+      polarityScore = Math.max(0, Math.min(0.85, 1 - (dist - 175) / 220));
+    }
+
+    const b0 = state.bridges[0];
+    b0.stability = polarityScore;
+    b0.locked = state.bridgeActivated;
+    b0.active = b0.locked || b0.stability > 0.35;
+
+    // Bridge 1: Monochord bridge (String I & II)
+    const b1 = state.bridges[1];
+    b1.stability = (s0Score + s1Score) * 0.5;
+    b1.locked = Boolean(s0 && s0.locked && s1 && s1.locked);
+    b1.active = b1.locked || b1.stability > 0.45;
+
+    // Bridge 2: Harmonic bridge (all strings + polarity)
+    const b2 = state.bridges[2];
+    b2.stability = (s0Score + s1Score + s2Score + polarityScore) * 0.25;
+    b2.locked = Boolean(m && m.solved && state.bridgeActivated);
+    b2.active = b2.locked || b2.stability > 0.55;
 
     for (const br of state.bridges) {
-      const target = br.active ? 1 : 0;
-      br.progress += (target - br.progress) * Math.min(1, 3.8 * dt);
-      if (Math.abs(target - br.progress) < 0.005) {
-        br.progress = target;
+      const targetProgress = br.locked ? 1 : br.active ? br.stability * 0.85 : 0;
+      br.progress += (targetProgress - br.progress) * Math.min(1, 3.8 * dt);
+      if (Math.abs(targetProgress - br.progress) < 0.005) {
+        br.progress = targetProgress;
+      }
+
+      // Unstable bridges jitter slightly until locked into position
+      if (br.active && !br.locked) {
+        br.shake = Math.sin(state.elapsedTime * 34 + br.x) * (1 - br.stability) * 4.5;
+      } else {
+        br.shake = 0;
       }
     }
   }
@@ -723,12 +811,29 @@
       p.jumpBufferTimer = Math.max(0, p.jumpBufferTimer - dt);
     }
 
-    // Execute jump if buffered and within coyote time
+    // Execute jump if buffered, within coyote time, and enough energy
     if (p.jumpBufferTimer > 0 && p.coyoteTimer > 0) {
-      p.vy = config.jumpVelocity;
-      p.onGround = false;
-      p.coyoteTimer = 0;
-      p.jumpBufferTimer = 0;
+      if (state.resources && state.resources.energy < 6) {
+        state.statusMessage = "Low energy! Rest to recover.";
+        state.statusTimer = 1.2;
+        p.jumpBufferTimer = 0;
+      } else {
+        if (state.resources) {
+          state.resources.energy = Math.max(0, state.resources.energy - 6);
+        }
+        p.vy = config.jumpVelocity;
+        p.onGround = false;
+        p.coyoteTimer = 0;
+        p.jumpBufferTimer = 0;
+      }
+    }
+
+    // Regenerate energy slowly when resting on a platform
+    if (p.onGround && state.resources && Math.abs(p.vx) < 30) {
+      state.resources.energy = Math.min(
+        state.resources.maxEnergy,
+        state.resources.energy + 6 * dt
+      );
     }
 
     // Gravity with terminal velocity clamp
@@ -1486,24 +1591,24 @@
     if (!state.bridges) return;
 
     for (const br of state.bridges) {
-      const curY = br.startY + (br.targetY - br.startY) * br.progress;
+      const curY = br.startY + (br.targetY - br.startY) * br.progress + (br.shake || 0);
       ctx.save();
 
       if (br.progress > 0.02) {
         const grad = ctx.createLinearGradient(br.x, curY, br.x + br.w, curY);
-        grad.addColorStop(0, br.colorA);
-        grad.addColorStop(0.5, "#f5f8ff");
-        grad.addColorStop(1, br.colorB);
+        grad.addColorStop(0, br.locked ? br.colorA : "#ff9b70");
+        grad.addColorStop(0.5, br.locked ? "#f5f8ff" : "#ffe6c9");
+        grad.addColorStop(1, br.locked ? br.colorB : "#ff6b6b");
 
-        ctx.globalAlpha = 0.25 + br.progress * 0.75;
+        ctx.globalAlpha = 0.28 + br.progress * 0.72;
         ctx.fillStyle = grad;
         ctx.beginPath();
         ctx.roundRect(br.x, curY, br.w, br.h, 6);
         ctx.fill();
 
-        ctx.strokeStyle = br.active
-          ? "rgba(255, 255, 255, 0.9)"
-          : "rgba(200, 235, 255, 0.45)";
+        ctx.strokeStyle = br.locked
+          ? "rgba(255, 255, 255, 0.95)"
+          : "rgba(255, 160, 120, 0.85)";
         ctx.lineWidth = 2;
         ctx.stroke();
       } else {
@@ -1515,11 +1620,20 @@
         ctx.setLineDash([]);
       }
 
-      if (!br.active) {
+      // Stability / lock readout above bridge
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      if (br.locked) {
+        ctx.fillStyle = "rgba(255, 232, 160, 0.92)";
+        ctx.font = "700 9px ui-monospace, SFMono-Regular, Menlo, monospace";
+        ctx.fillText("LOCKED", br.x + br.w * 0.5, br.targetY - 9);
+      } else if (br.active) {
+        ctx.fillStyle = "rgba(255, 195, 145, 0.9)";
+        ctx.font = "600 10px ui-monospace, SFMono-Regular, Menlo, monospace";
+        ctx.fillText(`${Math.round(br.stability * 100)}%`, br.x + br.w * 0.5, br.targetY - 9);
+      } else {
         ctx.fillStyle = "rgba(205, 235, 255, 0.55)";
         ctx.font = "600 10px ui-monospace, SFMono-Regular, Menlo, monospace";
-        ctx.textAlign = "center";
-        ctx.textBaseline = "middle";
         ctx.fillText(br.hint, br.x + br.w * 0.5, br.targetY - 9);
       }
 
@@ -1568,6 +1682,52 @@
     }
   }
 
+  function drawResourcesHud() {
+    const r = state.resources;
+    if (!r) return;
+
+    const x = config.logicalWidth - 216;
+    const y = 16;
+    const w = 200;
+    const h = 84;
+
+    ctx.save();
+    ctx.fillStyle = "rgba(10, 26, 46, 0.55)";
+    ctx.beginPath();
+    ctx.roundRect(x, y, w, h, 8);
+    ctx.fill();
+
+    ctx.textAlign = "left";
+    ctx.textBaseline = "top";
+
+    // Energy label & bar
+    ctx.fillStyle = "#f2f8ff";
+    ctx.font = "600 11px ui-monospace, SFMono-Regular, Menlo, monospace";
+    ctx.fillText(`Energy: ${Math.round(r.energy)}/${r.maxEnergy}`, x + 12, y + 10);
+
+    const barX = x + 12;
+    const barY = y + 26;
+    const barW = w - 24;
+    const barH = 9;
+    const pct = Math.max(0, Math.min(1, r.energy / r.maxEnergy));
+    ctx.fillStyle = "rgba(255, 255, 255, 0.14)";
+    ctx.beginPath();
+    ctx.roundRect(barX, barY, barW, barH, 4);
+    ctx.fill();
+
+    ctx.fillStyle = pct > 0.35 ? "#6ce5ff" : "#ff8a7a";
+    ctx.beginPath();
+    ctx.roundRect(barX, barY, barW * pct, barH, 4);
+    ctx.fill();
+
+    // Bridge adjustments & interactions counters
+    ctx.fillStyle = "#c7e2f7";
+    ctx.font = "500 11px ui-monospace, SFMono-Regular, Menlo, monospace";
+    ctx.fillText(`Bridge Moves: ${r.bridgeMoves}/${r.maxBridgeMoves}`, x + 12, y + 44);
+    ctx.fillText(`Interactions: ${r.interactions}/${r.maxInteractions}`, x + 12, y + 62);
+    ctx.restore();
+  }
+
   function drawHud() {
     const animLabel = state.player ? state.player.animState : "idle";
     ctx.save();
@@ -1584,7 +1744,7 @@
 
     ctx.fillStyle = "#c7e2f7";
     ctx.font = "500 12px ui-monospace, SFMono-Regular, Menlo, monospace";
-    ctx.fillText(`Phase 11  |  Status: ${state.gameStatus}  |  State: ${animLabel}  |  FPS: ${state.fps}`, 28, 48);
+    ctx.fillText(`Phase 13  |  Status: ${state.gameStatus}  |  State: ${animLabel}  |  FPS: ${state.fps}`, 28, 48);
 
     ctx.fillStyle = "#9ec6e6";
     ctx.font = "400 11px system-ui, -apple-system, sans-serif";
@@ -1630,6 +1790,7 @@
     drawSnowfall();
     drawMonochord();
     drawHud();
+    drawResourcesHud();
     drawFailureOverlay();
 
     ctx.restore();
