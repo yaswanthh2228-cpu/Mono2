@@ -54,7 +54,86 @@
     interactPulse: 0,
     statusMessage: "",
     statusTimer: 0,
+    monochord: null,
+    draggingStringIndex: -1,
+    audioCtx: null,
   };
+
+  function createMonochord() {
+    const x = 355;
+    const w = 570;
+    return {
+      x,
+      y: 44,
+      w,
+      h: 176,
+      baseFreq: 220,
+      solved: false,
+      strings: [
+        {
+          label: "String I",
+          targetRatio: [1, 2],
+          targetPos: 1 / 3, // 1 part left, 2 parts right
+          bridgePos: 0.56,
+          locked: false,
+          vibration: 0.25,
+          phase: 0,
+          color: "#7fe3ff",
+        },
+        {
+          label: "String II",
+          targetRatio: [1, 3],
+          targetPos: 1 / 4, // 1 part left, 3 parts right
+          bridgePos: 0.62,
+          locked: false,
+          vibration: 0.2,
+          phase: 1.4,
+          color: "#a7f0d2",
+        },
+        {
+          label: "String III",
+          targetRatio: [2, 3],
+          targetPos: 2 / 5, // 2 parts left, 3 parts right
+          bridgePos: 0.26,
+          locked: false,
+          vibration: 0.2,
+          phase: 2.7,
+          color: "#ffd98a",
+        },
+      ],
+    };
+  }
+
+  function playHarmonicTone(freq, isCorrect) {
+    try {
+      if (!state.audioCtx) {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (!AudioCtx) return;
+        state.audioCtx = new AudioCtx();
+      }
+      const ctxAudio = state.audioCtx;
+      if (ctxAudio.state === "suspended") {
+        ctxAudio.resume();
+      }
+
+      const now = ctxAudio.currentTime;
+      const osc = ctxAudio.createOscillator();
+      const gain = ctxAudio.createGain();
+      osc.type = isCorrect ? "triangle" : "sine";
+      osc.frequency.setValueAtTime(freq, now);
+
+      gain.gain.setValueAtTime(0.001, now);
+      gain.gain.exponentialRampToValueAtTime(0.12, now + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.85);
+
+      osc.connect(gain);
+      gain.connect(ctxAudio.destination);
+      osc.start(now);
+      osc.stop(now + 0.88);
+    } catch (_) {
+      // Audio playback is optional if blocked by browser policy
+    }
+  }
 
   function createPlayer() {
     return {
@@ -174,12 +253,46 @@
   function triggerInteract() {
     if (state.gameStatus !== "playing") return;
     state.interactPulse = 1;
+
+    // Pluck the nearest unlocked string (or all strings) and evaluate ratio
+    const m = state.monochord;
+    if (m && !m.solved) {
+      let checked = false;
+      for (const s of m.strings) {
+        if (!s.locked) {
+          s.vibration = 1;
+          const diff = Math.abs(s.bridgePos - s.targetPos);
+          const ratioFreq = m.baseFreq / Math.max(0.12, s.bridgePos);
+          if (diff <= 0.032) {
+            s.bridgePos = s.targetPos;
+            s.locked = true;
+            playHarmonicTone(ratioFreq, true);
+            state.statusMessage = `${s.label} (${s.targetRatio[0]}:${s.targetRatio[1]}) locked!`;
+          } else {
+            playHarmonicTone(ratioFreq, false);
+            state.statusMessage = `Drag bridge to ${s.targetRatio[0]}:${s.targetRatio[1]} then press E`;
+          }
+          state.statusTimer = 2.0;
+          checked = true;
+          break;
+        }
+      }
+      if (checked && m.strings.every((s) => s.locked)) {
+        m.solved = true;
+        state.statusMessage = "Monochord Harmonized!";
+        state.statusTimer = 4.0;
+      }
+      return;
+    }
+
     state.statusMessage = "Interact pressed (E)";
     state.statusTimer = 1.5;
   }
 
   function restartGame() {
     state.player = createPlayer();
+    state.monochord = createMonochord();
+    state.draggingStringIndex = -1;
     state.gameStatus = "playing";
     state.failReason = "";
     state.keys.left = false;
@@ -220,6 +333,87 @@
     }
   }
 
+  function getCanvasLogicalPoint(e) {
+    const rect = canvas.getBoundingClientRect();
+    const dpr = window.devicePixelRatio || 1;
+    const rawX = (e.clientX - rect.left) * dpr;
+    const rawY = (e.clientY - rect.top) * dpr;
+    const cam = state.camera;
+    return {
+      x: (rawX - cam.offsetX) / cam.scale + cam.x,
+      y: (rawY - cam.offsetY) / cam.scale + cam.y,
+    };
+  }
+
+  function getStringGeometry(index) {
+    const m = state.monochord;
+    const padX = 115;
+    const lineX = m.x + padX;
+    const lineW = m.w - padX - 88;
+    const lineY = m.y + 62 + index * 42;
+    return { lineX, lineW, lineY };
+  }
+
+  function handlePointerDown(e) {
+    if (state.gameStatus !== "playing" || !state.monochord) return;
+    const pt = getCanvasLogicalPoint(e);
+    const strings = state.monochord.strings;
+
+    for (let i = 0; i < strings.length; i++) {
+      const s = strings[i];
+      if (s.locked) continue;
+      const g = getStringGeometry(i);
+      const bridgeX = g.lineX + s.bridgePos * g.lineW;
+      if (Math.abs(pt.y - g.lineY) <= 18 && pt.x >= g.lineX - 12 && pt.x <= g.lineX + g.lineW + 12) {
+        state.draggingStringIndex = i;
+        s.bridgePos = Math.max(0.1, Math.min(0.9, (pt.x - g.lineX) / g.lineW));
+        s.vibration = 0.85;
+        canvas.setPointerCapture?.(e.pointerId);
+        // Quick snap if clicked near bridge
+        if (Math.abs(pt.x - bridgeX) < 16) {
+          playHarmonicTone(state.monochord.baseFreq / Math.max(0.12, s.bridgePos), false);
+        }
+        return;
+      }
+    }
+  }
+
+  function handlePointerMove(e) {
+    if (state.draggingStringIndex === -1 || !state.monochord) return;
+    const pt = getCanvasLogicalPoint(e);
+    const i = state.draggingStringIndex;
+    const s = state.monochord.strings[i];
+    const g = getStringGeometry(i);
+    s.bridgePos = Math.max(0.1, Math.min(0.9, (pt.x - g.lineX) / g.lineW));
+    s.vibration = Math.max(s.vibration, 0.45);
+  }
+
+  function handlePointerUp() {
+    if (state.draggingStringIndex === -1 || !state.monochord) return;
+    const i = state.draggingStringIndex;
+    const s = state.monochord.strings[i];
+    state.draggingStringIndex = -1;
+
+    const diff = Math.abs(s.bridgePos - s.targetPos);
+    const freq = state.monochord.baseFreq / Math.max(0.12, s.bridgePos);
+    if (diff <= 0.032) {
+      s.bridgePos = s.targetPos;
+      s.locked = true;
+      s.vibration = 1;
+      playHarmonicTone(freq, true);
+      state.statusMessage = `${s.label} (${s.targetRatio[0]}:${s.targetRatio[1]}) locked!`;
+      state.statusTimer = 2.0;
+
+      if (state.monochord.strings.every((st) => st.locked)) {
+        state.monochord.solved = true;
+        state.statusMessage = "Monochord Harmonized!";
+        state.statusTimer = 4.0;
+      }
+    } else {
+      playHarmonicTone(freq, false);
+    }
+  }
+
   /**
    * Initialize game state, environment geometry, and event listeners.
    */
@@ -232,16 +426,21 @@
     state.fpsTimer = 0;
     state.gameStatus = "playing";
     state.failReason = "";
+    state.draggingStringIndex = -1;
     state.platforms = createPlatforms();
     state.crevasses = createCrevasses();
     state.snowflakes = createSnowflakes();
     state.clouds = createClouds();
     state.player = createPlayer();
+    state.monochord = createMonochord();
 
     handleResize();
     window.addEventListener("resize", handleResize);
     window.addEventListener("keydown", handleKeyDown);
     window.addEventListener("keyup", handleKeyUp);
+    canvas.addEventListener("pointerdown", handlePointerDown);
+    window.addEventListener("pointermove", handlePointerMove);
+    window.addEventListener("pointerup", handlePointerUp);
 
     if (state.animationFrameId !== null) {
       cancelAnimationFrame(state.animationFrameId);
@@ -434,6 +633,15 @@
     if (state.statusTimer > 0) {
       state.statusTimer = Math.max(0, state.statusTimer - dt);
       if (state.statusTimer === 0) state.statusMessage = "";
+    }
+
+    // Update monochord string vibrations
+    if (state.monochord) {
+      for (const s of state.monochord.strings) {
+        s.phase += dt * (18 + (1 - s.bridgePos) * 26);
+        const minVib = s.locked ? 0.35 : 0.08;
+        s.vibration = Math.max(minVib, s.vibration - dt * 0.9);
+      }
     }
 
     updatePlayer(dt);
@@ -981,6 +1189,113 @@
     ctx.restore();
   }
 
+  function drawMonochord() {
+    const m = state.monochord;
+    if (!m) return;
+
+    ctx.save();
+    // Translucent alpine frame
+    ctx.fillStyle = "rgba(8, 22, 40, 0.72)";
+    ctx.strokeStyle = m.solved ? "rgba(255, 220, 125, 0.85)" : "rgba(155, 218, 255, 0.45)";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.roundRect(m.x, m.y, m.w, m.h, 12);
+    ctx.fill();
+    ctx.stroke();
+
+    // Header
+    ctx.fillStyle = "#f2f8ff";
+    ctx.font = "600 14px system-ui, -apple-system, sans-serif";
+    ctx.textAlign = "left";
+    ctx.textBaseline = "top";
+    ctx.fillText(
+      m.solved ? "Monochord — Harmonized!" : "Monochord — Drag bridge nodes to match each ratio",
+      m.x + 18,
+      m.y + 14
+    );
+
+    // Draw each vibrating string
+    for (let i = 0; i < m.strings.length; i++) {
+      const s = m.strings[i];
+      const g = getStringGeometry(i);
+      const bridgeX = g.lineX + s.bridgePos * g.lineW;
+      const targetX = g.lineX + s.targetPos * g.lineW;
+
+      // Label on the left
+      ctx.fillStyle = s.locked ? "#ffe099" : "#cde8fa";
+      ctx.font = "600 12px system-ui, -apple-system, sans-serif";
+      ctx.textAlign = "left";
+      ctx.textBaseline = "middle";
+      ctx.fillText(s.label, m.x + 18, g.lineY);
+
+      // Faint target ratio notch on the string
+      ctx.strokeStyle = "rgba(255, 225, 145, 0.32)";
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(targetX, g.lineY - 9);
+      ctx.lineTo(targetX, g.lineY + 9);
+      ctx.stroke();
+
+      // Anchor pegs
+      ctx.fillStyle = "#8cb6d6";
+      ctx.beginPath();
+      ctx.arc(g.lineX, g.lineY, 4, 0, Math.PI * 2);
+      ctx.arc(g.lineX + g.lineW, g.lineY, 4, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Left vibrating segment
+      const amp = s.vibration * (s.locked ? 6 : 8);
+      ctx.strokeStyle = s.locked ? "#ffe08a" : s.color;
+      ctx.lineWidth = s.locked ? 2.8 : 2.2;
+      ctx.beginPath();
+      const segL = 20;
+      for (let j = 0; j <= segL; j++) {
+        const u = j / segL;
+        const px = g.lineX + u * (bridgeX - g.lineX);
+        const py = g.lineY + Math.sin(u * Math.PI) * Math.sin(s.phase) * amp;
+        if (j === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.stroke();
+
+      // Right vibrating segment
+      ctx.beginPath();
+      const segR = 24;
+      for (let j = 0; j <= segR; j++) {
+        const u = j / segR;
+        const px = bridgeX + u * (g.lineX + g.lineW - bridgeX);
+        const py = g.lineY - Math.sin(u * Math.PI) * Math.sin(s.phase * 1.35) * amp * 0.85;
+        if (j === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.stroke();
+
+      // Movable bridge node
+      ctx.fillStyle = s.locked ? "#ffd166" : "#ffffff";
+      ctx.strokeStyle = "#0a1a2e";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(bridgeX, g.lineY, 7.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      // Target ratio badge on the right
+      const ratioText = `${s.targetRatio[0]}:${s.targetRatio[1]}`;
+      const liveLeft = Math.round(s.bridgePos * 10);
+      const liveRight = Math.max(1, 10 - liveLeft);
+      ctx.fillStyle = s.locked ? "#ffd166" : "#9ec6e6";
+      ctx.font = "600 12px ui-monospace, SFMono-Regular, Menlo, monospace";
+      ctx.textAlign = "right";
+      ctx.fillText(
+        s.locked ? `${ratioText} ✓` : `${ratioText} (${liveLeft}:${liveRight})`,
+        m.x + m.w - 18,
+        g.lineY
+      );
+    }
+
+    ctx.restore();
+  }
+
   function drawHud() {
     const animLabel = state.player ? state.player.animState : "idle";
     ctx.save();
@@ -997,7 +1312,7 @@
 
     ctx.fillStyle = "#c7e2f7";
     ctx.font = "500 12px ui-monospace, SFMono-Regular, Menlo, monospace";
-    ctx.fillText(`Phase 7  |  Status: ${state.gameStatus}  |  State: ${animLabel}  |  FPS: ${state.fps}`, 28, 48);
+    ctx.fillText(`Phase 9  |  Status: ${state.gameStatus}  |  State: ${animLabel}  |  FPS: ${state.fps}`, 28, 48);
 
     ctx.fillStyle = "#9ec6e6";
     ctx.font = "400 11px system-ui, -apple-system, sans-serif";
@@ -1039,6 +1354,7 @@
 
     drawPlayer();
     drawSnowfall();
+    drawMonochord();
     drawHud();
     drawFailureOverlay();
 
