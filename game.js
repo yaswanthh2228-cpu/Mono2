@@ -60,7 +60,52 @@
     polarityBlocks: [],
     bridgeActivated: false,
     bridgeGlow: 0,
+    bridges: [],
   };
+
+  function createBridges() {
+    return [
+      {
+        id: "polarity",
+        x: 290,
+        targetY: 536,
+        startY: 625,
+        w: 85,
+        h: 16,
+        progress: 0,
+        active: false,
+        colorA: "#ff9d6e",
+        colorB: "#6ce5ff",
+        hint: "+ / −",
+      },
+      {
+        id: "monochord",
+        x: 625,
+        targetY: 515,
+        startY: 620,
+        w: 80,
+        h: 16,
+        progress: 0,
+        active: false,
+        colorA: "#7fe3ff",
+        colorB: "#a7f0d2",
+        hint: "1:2 + 1:3",
+      },
+      {
+        id: "harmonic",
+        x: 935,
+        targetY: 500,
+        startY: 620,
+        w: 85,
+        h: 16,
+        progress: 0,
+        active: false,
+        colorA: "#ffd98a",
+        colorB: "#7fe3ff",
+        hint: "ALL",
+      },
+    ];
+  }
 
   function createPolarityBlocks() {
     return [
@@ -323,9 +368,11 @@
     state.polarityBlocks = createPolarityBlocks();
     state.bridgeActivated = false;
     state.bridgeGlow = 0;
+    state.bridges = createBridges();
     state.polarityBlocks = createPolarityBlocks();
     state.bridgeActivated = false;
     state.bridgeGlow = 0;
+    state.bridges = createBridges();
     state.draggingStringIndex = -1;
     state.gameStatus = "playing";
     state.failReason = "";
@@ -470,6 +517,7 @@
     state.polarityBlocks = createPolarityBlocks();
     state.bridgeActivated = false;
     state.bridgeGlow = 0;
+    state.bridges = createBridges();
 
     handleResize();
     window.addEventListener("resize", handleResize);
@@ -487,13 +535,16 @@
   }
 
   function getActivePlatforms() {
-    if (state.bridgeActivated) {
-      return [
-        ...state.platforms,
-        { x: 290, y: 536, w: 85, h: 16, bridge: true },
-      ];
+    const active = [...state.platforms];
+    if (state.bridges) {
+      for (const br of state.bridges) {
+        if (br.progress > 0.72) {
+          const curY = br.startY + (br.targetY - br.startY) * br.progress;
+          active.push({ x: br.x, y: curY, w: br.w, h: br.h, bridge: true });
+        }
+      }
     }
-    return state.platforms;
+    return active;
   }
 
   function resolveHorizontalCollisions(p) {
@@ -613,6 +664,26 @@
 
     const targetGlow = state.bridgeActivated ? 1 : 0;
     state.bridgeGlow += (targetGlow - state.bridgeGlow) * Math.min(1, 5 * dt);
+  }
+
+  function updateBridges(dt) {
+    if (!state.bridges || state.bridges.length < 3) return;
+    const m = state.monochord;
+    const s0Locked = m && m.strings[0] ? m.strings[0].locked : false;
+    const s1Locked = m && m.strings[1] ? m.strings[1].locked : false;
+    const allSolved = m ? m.solved : false;
+
+    state.bridges[0].active = state.bridgeActivated;
+    state.bridges[1].active = s0Locked && s1Locked;
+    state.bridges[2].active = allSolved && state.bridgeActivated;
+
+    for (const br of state.bridges) {
+      const target = br.active ? 1 : 0;
+      br.progress += (target - br.progress) * Math.min(1, 3.8 * dt);
+      if (Math.abs(target - br.progress) < 0.005) {
+        br.progress = target;
+      }
+    }
   }
 
   function updatePlayer(dt) {
@@ -758,6 +829,7 @@
     }
 
     updatePolarityBlocks(dt);
+    updateBridges(dt);
     updatePlayer(dt);
   }
 
@@ -1410,30 +1482,52 @@
     ctx.restore();
   }
 
-  function drawPolaritySystem() {
-    // Activated glowing bridge spanning the first crevasse
-    if (state.bridgeGlow > 0.02) {
-      ctx.save();
-      ctx.globalAlpha = state.bridgeGlow;
-      const bx = 290;
-      const by = 536;
-      const bw = 85;
-      const bh = 14;
-      const grad = ctx.createLinearGradient(bx, by, bx + bw, by);
-      grad.addColorStop(0, "#ff9d6e");
-      grad.addColorStop(0.5, "#f5f8ff");
-      grad.addColorStop(1, "#6ce5ff");
-      ctx.fillStyle = grad;
-      ctx.beginPath();
-      ctx.roundRect(bx, by, bw, bh, 6);
-      ctx.fill();
+  function drawBridges() {
+    if (!state.bridges) return;
 
-      ctx.strokeStyle = "rgba(255, 255, 255, 0.85)";
-      ctx.lineWidth = 2;
-      ctx.stroke();
+    for (const br of state.bridges) {
+      const curY = br.startY + (br.targetY - br.startY) * br.progress;
+      ctx.save();
+
+      if (br.progress > 0.02) {
+        const grad = ctx.createLinearGradient(br.x, curY, br.x + br.w, curY);
+        grad.addColorStop(0, br.colorA);
+        grad.addColorStop(0.5, "#f5f8ff");
+        grad.addColorStop(1, br.colorB);
+
+        ctx.globalAlpha = 0.25 + br.progress * 0.75;
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.roundRect(br.x, curY, br.w, br.h, 6);
+        ctx.fill();
+
+        ctx.strokeStyle = br.active
+          ? "rgba(255, 255, 255, 0.9)"
+          : "rgba(200, 235, 255, 0.45)";
+        ctx.lineWidth = 2;
+        ctx.stroke();
+      } else {
+        // Subtle dashed blueprint guide when bridge is still retracted
+        ctx.strokeStyle = "rgba(180, 225, 255, 0.28)";
+        ctx.lineWidth = 1.5;
+        ctx.setLineDash([5, 5]);
+        ctx.strokeRect(br.x + 2, br.targetY + 2, br.w - 4, br.h - 4);
+        ctx.setLineDash([]);
+      }
+
+      if (!br.active) {
+        ctx.fillStyle = "rgba(205, 235, 255, 0.55)";
+        ctx.font = "600 10px ui-monospace, SFMono-Regular, Menlo, monospace";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(br.hint, br.x + br.w * 0.5, br.targetY - 9);
+      }
+
       ctx.restore();
     }
+  }
 
+  function drawPolaritySystem() {
     const blocks = state.polarityBlocks;
     if (!blocks || blocks.length < 2) return;
 
@@ -1490,7 +1584,7 @@
 
     ctx.fillStyle = "#c7e2f7";
     ctx.font = "500 12px ui-monospace, SFMono-Regular, Menlo, monospace";
-    ctx.fillText(`Phase 10  |  Status: ${state.gameStatus}  |  State: ${animLabel}  |  FPS: ${state.fps}`, 28, 48);
+    ctx.fillText(`Phase 11  |  Status: ${state.gameStatus}  |  State: ${animLabel}  |  FPS: ${state.fps}`, 28, 48);
 
     ctx.fillStyle = "#9ec6e6";
     ctx.font = "400 11px system-ui, -apple-system, sans-serif";
@@ -1531,6 +1625,7 @@
     }
 
     drawPolaritySystem();
+    drawBridges();
     drawPlayer();
     drawSnowfall();
     drawMonochord();
