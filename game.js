@@ -57,7 +57,35 @@
     monochord: null,
     draggingStringIndex: -1,
     audioCtx: null,
+    polarityBlocks: [],
+    bridgeActivated: false,
+    bridgeGlow: 0,
   };
+
+  function createPolarityBlocks() {
+    return [
+      {
+        id: "pos",
+        polarity: "+",
+        x: 195,
+        y: 500,
+        w: 38,
+        h: 38,
+        vx: 0,
+        vy: 0,
+      },
+      {
+        id: "neg",
+        polarity: "-",
+        x: 410,
+        y: 457,
+        w: 38,
+        h: 38,
+        vx: 0,
+        vy: 0,
+      },
+    ];
+  }
 
   function createMonochord() {
     const x = 355;
@@ -292,6 +320,12 @@
   function restartGame() {
     state.player = createPlayer();
     state.monochord = createMonochord();
+    state.polarityBlocks = createPolarityBlocks();
+    state.bridgeActivated = false;
+    state.bridgeGlow = 0;
+    state.polarityBlocks = createPolarityBlocks();
+    state.bridgeActivated = false;
+    state.bridgeGlow = 0;
     state.draggingStringIndex = -1;
     state.gameStatus = "playing";
     state.failReason = "";
@@ -433,6 +467,9 @@
     state.clouds = createClouds();
     state.player = createPlayer();
     state.monochord = createMonochord();
+    state.polarityBlocks = createPolarityBlocks();
+    state.bridgeActivated = false;
+    state.bridgeGlow = 0;
 
     handleResize();
     window.addEventListener("resize", handleResize);
@@ -449,8 +486,18 @@
     state.animationFrameId = requestAnimationFrame(gameLoop);
   }
 
+  function getActivePlatforms() {
+    if (state.bridgeActivated) {
+      return [
+        ...state.platforms,
+        { x: 290, y: 536, w: 85, h: 16, bridge: true },
+      ];
+    }
+    return state.platforms;
+  }
+
   function resolveHorizontalCollisions(p) {
-    for (const plat of state.platforms) {
+    for (const plat of getActivePlatforms()) {
       const overlapX = p.x < plat.x + plat.w && p.x + p.w > plat.x;
       const overlapY = p.y + 4 < plat.y + plat.h && p.y + p.h - 4 > plat.y;
       if (overlapX && overlapY) {
@@ -467,7 +514,7 @@
 
   function resolveVerticalCollisions(p) {
     p.onGround = false;
-    for (const plat of state.platforms) {
+    for (const plat of getActivePlatforms()) {
       const overlapX = p.x + 4 < plat.x + plat.w && p.x + p.w - 4 > plat.x;
       const overlapY = p.y < plat.y + plat.h && p.y + p.h > plat.y;
       if (overlapX && overlapY) {
@@ -500,6 +547,72 @@
     }
 
     return false;
+  }
+
+  function updatePolarityBlocks(dt) {
+    const blocks = state.polarityBlocks;
+    if (!blocks || blocks.length < 2) return;
+
+    const p = state.player;
+
+    for (const b of blocks) {
+      // Allow player to push blocks horizontally
+      if (p && state.gameStatus === "playing") {
+        const overlapY = p.y + p.h > b.y + 4 && p.y < b.y + b.h - 4;
+        const overlapX = p.x + p.w > b.x && p.x < b.x + b.w;
+        if (overlapX && overlapY) {
+          if (p.x + p.w * 0.5 < b.x + b.w * 0.5 && p.vx >= 0) {
+            b.x = p.x + p.w;
+            b.vx = Math.max(b.vx, p.vx * 0.72);
+          } else if (p.x + p.w * 0.5 >= b.x + b.w * 0.5 && p.vx <= 0) {
+            b.x = p.x - b.w;
+            b.vx = Math.min(b.vx, p.vx * 0.72);
+          }
+        }
+      }
+
+      // Apply friction & gravity
+      b.vx *= Math.max(0, 1 - 9 * dt);
+      b.vy = Math.min(config.maxFallSpeed, b.vy + config.gravity * dt);
+      b.x += b.vx * dt;
+      b.y += b.vy * dt;
+
+      // Clamp to screen bounds
+      if (b.x < 8) {
+        b.x = 8;
+        b.vx = 0;
+      } else if (b.x + b.w > config.logicalWidth - 8) {
+        b.x = config.logicalWidth - 8 - b.w;
+        b.vx = 0;
+      }
+
+      // Platform top landing
+      for (const plat of state.platforms) {
+        const overlapX = b.x + 2 < plat.x + plat.w && b.x + b.w - 2 > plat.x;
+        const overlapY = b.y < plat.y + plat.h && b.y + b.h > plat.y;
+        if (overlapX && overlapY && b.vy >= 0) {
+          b.y = plat.y - b.h;
+          b.vy = 0;
+        }
+      }
+    }
+
+    // Check opposite polarity pairing (+ and -)
+    const pos = blocks[0];
+    const neg = blocks[1];
+    const dx = (neg.x + neg.w * 0.5) - (pos.x + pos.w * 0.5);
+    const dy = (neg.y + neg.h * 0.5) - (pos.y + pos.h * 0.5);
+    const dist = Math.hypot(dx, dy);
+
+    if (dist < 175 && !state.bridgeActivated) {
+      state.bridgeActivated = true;
+      state.statusMessage = "Opposite polarities paired! Bridge activated!";
+      state.statusTimer = 3.0;
+      playHarmonicTone(330, true);
+    }
+
+    const targetGlow = state.bridgeActivated ? 1 : 0;
+    state.bridgeGlow += (targetGlow - state.bridgeGlow) * Math.min(1, 5 * dt);
   }
 
   function updatePlayer(dt) {
@@ -644,6 +757,7 @@
       }
     }
 
+    updatePolarityBlocks(dt);
     updatePlayer(dt);
   }
 
@@ -1296,6 +1410,70 @@
     ctx.restore();
   }
 
+  function drawPolaritySystem() {
+    // Activated glowing bridge spanning the first crevasse
+    if (state.bridgeGlow > 0.02) {
+      ctx.save();
+      ctx.globalAlpha = state.bridgeGlow;
+      const bx = 290;
+      const by = 536;
+      const bw = 85;
+      const bh = 14;
+      const grad = ctx.createLinearGradient(bx, by, bx + bw, by);
+      grad.addColorStop(0, "#ff9d6e");
+      grad.addColorStop(0.5, "#f5f8ff");
+      grad.addColorStop(1, "#6ce5ff");
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.roundRect(bx, by, bw, bh, 6);
+      ctx.fill();
+
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.85)";
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    const blocks = state.polarityBlocks;
+    if (!blocks || blocks.length < 2) return;
+
+    // Electric arc between paired blocks
+    if (state.bridgeActivated) {
+      const a = blocks[0];
+      const b = blocks[1];
+      ctx.save();
+      ctx.strokeStyle = "rgba(200, 240, 255, 0.8)";
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.moveTo(a.x + a.w * 0.5, a.y + a.h * 0.5);
+      const midX = (a.x + b.x + a.w) * 0.5;
+      const midY = (a.y + b.y + a.h) * 0.5 + Math.sin(state.elapsedTime * 22) * 8;
+      ctx.quadraticCurveTo(midX, midY, b.x + b.w * 0.5, b.y + b.h * 0.5);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Draw each polarity block
+    for (const b of blocks) {
+      const isPos = b.polarity === "+";
+      ctx.save();
+      ctx.fillStyle = isPos ? "#e86f51" : "#2b9fd9";
+      ctx.strokeStyle = isPos ? "#ffd2b8" : "#b8f0ff";
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.roundRect(b.x, b.y, b.w, b.h, 8);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = "#ffffff";
+      ctx.font = "700 22px ui-monospace, SFMono-Regular, Menlo, monospace";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(isPos ? "+" : "−", b.x + b.w * 0.5, b.y + b.h * 0.5 + 1);
+      ctx.restore();
+    }
+  }
+
   function drawHud() {
     const animLabel = state.player ? state.player.animState : "idle";
     ctx.save();
@@ -1312,7 +1490,7 @@
 
     ctx.fillStyle = "#c7e2f7";
     ctx.font = "500 12px ui-monospace, SFMono-Regular, Menlo, monospace";
-    ctx.fillText(`Phase 9  |  Status: ${state.gameStatus}  |  State: ${animLabel}  |  FPS: ${state.fps}`, 28, 48);
+    ctx.fillText(`Phase 10  |  Status: ${state.gameStatus}  |  State: ${animLabel}  |  FPS: ${state.fps}`, 28, 48);
 
     ctx.fillStyle = "#9ec6e6";
     ctx.font = "400 11px system-ui, -apple-system, sans-serif";
@@ -1352,6 +1530,7 @@
       drawPlatform(platform);
     }
 
+    drawPolaritySystem();
     drawPlayer();
     drawSnowfall();
     drawMonochord();
